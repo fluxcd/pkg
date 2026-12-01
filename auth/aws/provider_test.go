@@ -18,7 +18,16 @@ package aws_test
 
 import (
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
+	"math/big"
 	"net/url"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 
@@ -32,6 +41,43 @@ import (
 	"github.com/fluxcd/pkg/auth"
 	"github.com/fluxcd/pkg/auth/aws"
 )
+
+func TestProvider_NewControllerToken_CustomCABundle(t *testing.T) {
+	g := NewWithT(t)
+
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	g.Expect(err).NotTo(HaveOccurred())
+	tmpl := &x509.Certificate{
+		SerialNumber:          big.NewInt(1),
+		Subject:               pkix.Name{CommonName: "test-ca"},
+		NotBefore:             time.Now(),
+		NotAfter:              time.Now().Add(time.Hour),
+		IsCA:                  true,
+		BasicConstraintsValid: true,
+	}
+	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	g.Expect(err).NotTo(HaveOccurred())
+
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca.pem")
+	g.Expect(os.WriteFile(caFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600)).To(Succeed())
+	emptyFile := filepath.Join(dir, "empty")
+	g.Expect(os.WriteFile(emptyFile, nil, 0o600)).To(Succeed())
+
+	t.Setenv("AWS_CA_BUNDLE", caFile)
+	t.Setenv("AWS_CONFIG_FILE", emptyFile)
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", emptyFile)
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_REGION", "us-east-1")
+	t.Setenv("AWS_ACCESS_KEY_ID", "access-key-id")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "secret-access-key")
+	t.Setenv("AWS_SESSION_TOKEN", "")
+
+	token, err := aws.Provider{}.NewControllerToken(t.Context(),
+		auth.WithProxyURL(url.URL{Scheme: "http", Host: "proxy.example.com"}))
+	g.Expect(err).NotTo(HaveOccurred())
+	g.Expect(token.(*aws.Credentials).AccessKeyId).To(Equal(awssdk.String("access-key-id")))
+}
 
 func TestProvider_NewControllerToken(t *testing.T) {
 	impl := &mockImplementation{

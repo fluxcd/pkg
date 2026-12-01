@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecrpublic"
@@ -74,7 +75,7 @@ func (p Provider) NewControllerToken(ctx context.Context, opts ...auth.Option) (
 	o.Apply(opts...)
 
 	confOpts := []func(*config.LoadOptions) error{
-		config.WithHTTPClient(o.GetHTTPClient()),
+		config.WithHTTPClient(newBuildableHTTPClient(&o)),
 	}
 
 	stsRegion := o.AWSRegion
@@ -105,6 +106,20 @@ func (p Provider) NewControllerToken(ctx context.Context, opts ...auth.Option) (
 	}
 
 	return newTokenFromAWSCredentials(&creds), nil
+}
+
+// newBuildableHTTPClient returns an HTTP client with the timeout and proxy
+// settings of o.GetHTTPClient(). LoadDefaultConfig can only apply a custom
+// CA bundle (AWS_CA_BUNDLE or ca_bundle) to an *awshttp.BuildableClient.
+func newBuildableHTTPClient(o *auth.Options) *awshttp.BuildableClient {
+	proxyURL := o.ProxyURL
+	return awshttp.NewBuildableClient().
+		WithTimeout(o.GetHTTPClient().Timeout).
+		WithTransportOptions(func(tr *http.Transport) {
+			if proxyURL != nil {
+				tr.Proxy = http.ProxyURL(proxyURL)
+			}
+		})
 }
 
 // GetAudiences implements auth.Provider.
