@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/aws/aws-sdk-go-v2/aws"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	"github.com/aws/aws-sdk-go-v2/service/ecrpublic"
@@ -74,7 +75,7 @@ func (p Provider) NewControllerToken(ctx context.Context, opts ...auth.Option) (
 	o.Apply(opts...)
 
 	confOpts := []func(*config.LoadOptions) error{
-		config.WithHTTPClient(o.GetHTTPClient()),
+		config.WithHTTPClient(newHTTPClient(&o)),
 	}
 
 	stsRegion := o.AWSRegion
@@ -478,4 +479,20 @@ type signerHeaderHostOnly struct{}
 
 func (signerHeaderHostOnly) IsSigned(h string) bool {
 	return h == "host"
+}
+
+// newHTTPClient returns the HTTP client handed to the SDK config. The SDK can
+// only append a custom CA bundle (AWS_CA_BUNDLE, ca_bundle in the AWS config)
+// to an *awshttp.BuildableClient and fails with "has no WithTransportOptions"
+// for any other implementation, so the settings GetHTTPClient applies are
+// copied onto one. The BuildableClient's default transport already uses
+// http.ProxyFromEnvironment, so the proxy environment variables keep working.
+func newHTTPClient(o *auth.Options) *awshttp.BuildableClient {
+	client := awshttp.NewBuildableClient().WithTimeout(10 * time.Second)
+	if o.ProxyURL != nil {
+		client = client.WithTransportOptions(func(tr *http.Transport) {
+			tr.Proxy = http.ProxyURL(o.ProxyURL)
+		})
+	}
+	return client
 }

@@ -27,6 +27,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	signerv4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
@@ -81,11 +82,12 @@ func (m *mockImplementation) LoadDefaultConfig(ctx context.Context, optFns ...fu
 	g.Expect(o.Region).To(Equal(m.argRegion))
 	g.Expect(o.BaseEndpoint).To(Equal(m.argSTSEndpoint))
 	g.Expect(o.HTTPClient).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client)).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport.(*http.Transport)).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport.(*http.Transport).Proxy).NotTo(BeNil())
-	proxyURL, err := o.HTTPClient.(*http.Client).Transport.(*http.Transport).Proxy(nil)
+	buildableClient, ok := o.HTTPClient.(*awshttp.BuildableClient)
+	g.Expect(ok).To(BeTrue(), "the SDK can only add a custom CA bundle to a BuildableClient")
+	transport := buildableClient.GetTransport()
+	g.Expect(transport).NotTo(BeNil())
+	g.Expect(transport.Proxy).NotTo(BeNil())
+	proxyURL, err := transport.Proxy(nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(proxyURL).To(Equal(m.argProxyURL))
 	return aws.Config{Credentials: &mockCredentialsProvider{m.returnCreds}}, nil
