@@ -79,6 +79,7 @@ type Client struct {
 	credentialsOverHTTP       bool
 	useDefaultKnownHosts      bool
 	singleBranch              bool
+	shallowCommitClone        bool
 	proxy                     transport.ProxyOptions
 	sparseCheckoutDirectories []string
 }
@@ -496,12 +497,14 @@ func (g *Client) Push(ctx context.Context, cfg repository.PushConfig) error {
 //
 // If more than one remote branch state is required, create the gogit
 // client using WithSingleBranch(false). This will fetch all remote
-// branches as part of the initial clone. Note that this is fully
-// compatible with shallow clones.
+// branches as part of the initial branch clone, even when it is shallow.
+// A shallow fetch by commit does not populate branch refs. If neither a local
+// nor a remote-tracking ref is available after such a fetch, SwitchBranch
+// returns an error instead of creating the branch from HEAD.
 //
 // The following cases are handled:
 // - Branch does not exist results in one being created using HEAD
-// of the worktree.
+// of the worktree, except after a shallow fetch by commit.
 // - Branch exists only remotely, results in a local branch being
 // created tracking the remote HEAD.
 // - Branch exists only locally, results in a checkout to the
@@ -552,6 +555,9 @@ func (g *Client) SwitchBranch(ctx context.Context, branchName string) error {
 			return fmt.Errorf("could not create reference to remote HEAD '%s': %w", branchRef.Hash().String(), err)
 		}
 	} else if !remote && !local {
+		if g.shallowCommitClone {
+			return fmt.Errorf("cannot switch to branch %q after a shallow commit clone: branch ref is unavailable; clone with ShallowClone disabled", branchName)
+		}
 		// If the target branch does not exist locally or remotely, create a new
 		// branch using the current worktree HEAD.
 		create = true

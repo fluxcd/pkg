@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -41,6 +42,7 @@ import (
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
 	"github.com/go-git/go-git/v5/plumbing/cache"
+	"github.com/go-git/go-git/v5/plumbing/format/pktline"
 	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/storage/filesystem"
@@ -393,6 +395,108 @@ func TestClone_cloneCommit(t *testing.T) {
 			g.Expect(cc.String()).To(Equal(tt.expectCommit))
 			g.Expect(filepath.Join(tmpDir, "commit")).To(BeARegularFile())
 			g.Expect(os.ReadFile(filepath.Join(tmpDir, "commit"))).To(BeEquivalentTo(tt.expectFile))
+		})
+	}
+}
+
+func TestClone_shallowCommit(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "true")
+
+	for _, tt := range []struct {
+		name          string
+		capability    string
+		shallow       bool
+		branch        string
+		rejectSHA     bool
+		expectShallow bool
+	}{
+		{name: "older commit fetched by SHA", capability: "allowReachableSHA1InWant", shallow: true, expectShallow: true},
+		{name: "server lacks exact SHA support", shallow: true},
+		{name: "server rejects older SHA", capability: "allowTipSHA1InWant", shallow: true, rejectSHA: true},
+		{name: "shallow clone disabled", capability: "allowReachableSHA1InWant"},
+		{name: "branch constrains commit", capability: "allowReachableSHA1InWant", shallow: true, branch: "master"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			root := t.TempDir()
+			repo, _, err := initRepo(filepath.Join(root, "repo.git"))
+			g.Expect(err).NotTo(HaveOccurred())
+			if tt.capability != "" {
+				cfg, err := repo.Config()
+				g.Expect(err).NotTo(HaveOccurred())
+				cfg.Raw.Section("uploadpack").SetOption(tt.capability, "true")
+				g.Expect(repo.SetConfig(cfg)).To(Succeed())
+			}
+
+			now := time.Now()
+			parent, err := commitFiles(repo, map[string]string{"keep/file": "parent", "omit/file": "omitted"}, now)
+			g.Expect(err).NotTo(HaveOccurred())
+			pinned, err := commitFile(repo, "keep/file", "pinned", now)
+			g.Expect(err).NotTo(HaveOccurred())
+			tip, err := commitFile(repo, "keep/file", "tip", now)
+			g.Expect(err).NotTo(HaveOccurred())
+
+			server := gittestserver.NewGitServer(root)
+			var requests atomic.Int32
+			if tt.rejectSHA {
+				server.AddHTTPMiddlewares(func(next http.Handler) http.Handler {
+					return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+						if r.Method == http.MethodPost && requests.Add(1) == 1 {
+							w.Header().Set("Content-Type", "application/x-git-upload-pack-result")
+							line := &pktline.ErrorLine{Text: "upload-pack: not our ref " + pinned.String()}
+							if err := line.Encode(w); err != nil {
+								t.Errorf("write upload-pack rejection: %v", err)
+							}
+							return
+						}
+						next.ServeHTTP(w, r)
+					})
+				})
+			}
+			g.Expect(server.StartHTTP()).To(Succeed())
+			t.Cleanup(server.StopHTTP)
+
+			dir := t.TempDir()
+			client, err := NewClient(dir, &git.AuthOptions{Transport: git.HTTP})
+			g.Expect(err).NotTo(HaveOccurred())
+			commit, err := client.Clone(t.Context(), server.HTTPAddress()+"/repo.git", repository.CloneConfig{
+				Commit:                    pinned.String(),
+				Branch:                    tt.branch,
+				ShallowClone:              tt.shallow,
+				SparseCheckoutDirectories: []string{"keep"},
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+			if tt.rejectSHA {
+				g.Expect(requests.Load()).To(Equal(int32(2)))
+			}
+			g.Expect(commit.Hash.String()).To(Equal(pinned.String()))
+			ref := plumbing.HEAD
+			if tt.branch != "" {
+				ref = plumbing.NewBranchReferenceName(tt.branch)
+			}
+			g.Expect(commit.AbsoluteReference()).To(Equal(ref.String() + "@" + commit.Hash.Digest()))
+			g.Expect(git.IsConcreteCommit(*commit)).To(BeTrue())
+			g.Expect(os.ReadFile(filepath.Join(dir, "keep", "file"))).To(BeEquivalentTo("pinned"))
+			g.Expect(filepath.Join(dir, "omit", "file")).NotTo(BeAnExistingFile())
+
+			shallow, err := client.storer.Shallow()
+			g.Expect(err).NotTo(HaveOccurred())
+			_, err = client.repository.CommitObject(parent)
+			if tt.expectShallow {
+				g.Expect(shallow).To(Equal([]plumbing.Hash{pinned}))
+				g.Expect(err).To(MatchError(plumbing.ErrObjectNotFound))
+				g.Expect(client.SwitchBranch(t.Context(), git.DefaultBranch)).To(MatchError(ContainSubstring("branch ref is unavailable")))
+				_, err := client.repository.Reference(plumbing.NewBranchReferenceName(git.DefaultBranch), false)
+				g.Expect(err).To(MatchError(plumbing.ErrReferenceNotFound))
+			} else {
+				g.Expect(shallow).To(BeEmpty())
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(client.SwitchBranch(t.Context(), git.DefaultBranch)).To(Succeed())
+				head, err := client.Head()
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(head).To(Equal(tip.String()))
+			}
 		})
 	}
 }
