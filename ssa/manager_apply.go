@@ -460,7 +460,7 @@ func (m *ResourceManager) ApplyAllStaged(ctx context.Context, objects []*unstruc
 	changeSet := NewChangeSet()
 
 	var (
-		// Contains only CRDs, ClusterRoles, and Namespaces.
+		// Contains only CRDs, ClusterRoles, Namespaces, and CSIDrivers.
 		defStage []*unstructured.Unstructured
 
 		// Contains only Class definitions.
@@ -486,7 +486,7 @@ func (m *ResourceManager) ApplyAllStaged(ctx context.Context, objects []*unstruc
 		}
 	}
 
-	// Apply CRDs, ClusterRoles, and Namespaces first and wait for them to become ready.
+	// Apply CRDs, ClusterRoles, Namespaces, and CSIDrivers first and wait for them to become ready.
 	if len(defStage) > 0 {
 		cs, err := m.ApplyAll(ctx, defStage, opts)
 		if err != nil {
