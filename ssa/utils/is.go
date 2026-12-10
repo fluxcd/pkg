@@ -24,7 +24,7 @@ import (
 )
 
 // IsClusterDefinition checks if the given object is a Kubernetes
-// custom resource definition, cluster role or namespace.
+// custom resource definition, namespace, cluster role or CSI driver.
 func IsClusterDefinition(object *unstructured.Unstructured) bool {
 	switch {
 	case IsCRD(object):
@@ -32,6 +32,8 @@ func IsClusterDefinition(object *unstructured.Unstructured) bool {
 	case IsNamespace(object):
 		return true
 	case IsClusterRole(object):
+		return true
+	case IsCSIDriver(object):
 		return true
 	default:
 		return false
@@ -65,6 +67,12 @@ func IsCustomStage(object *unstructured.Unstructured, customStageKinds map[schem
 func IsClusterRole(object *unstructured.Unstructured) bool {
 	return strings.ToLower(object.GetKind()) == "clusterrole" &&
 		strings.HasPrefix(object.GetAPIVersion(), "rbac.authorization.k8s.io/")
+}
+
+// IsCSIDriver returns true if the given object is a CSIDriver.
+func IsCSIDriver(object *unstructured.Unstructured) bool {
+	return strings.ToLower(object.GetKind()) == "csidriver" &&
+		strings.HasPrefix(object.GetAPIVersion(), "storage.k8s.io/")
 }
 
 // IsKubernetesObject checks if the given object has the minimum required fields to be a Kubernetes object.

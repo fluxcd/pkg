@@ -71,7 +71,11 @@ runs:
           mkdir -p "$KUBECONFORM_TOOL_DIR"
         
           if [[ "$OS" == "windows" ]]; then
-            unzip "$DL_DIR/$KUBECONFORM_TARGET_FILE" "$KUBECONFORM_EXEC_FILE" -d "$KUBECONFORM_TOOL_DIR"
+            EXTRACT_DIR="$DL_DIR/extracted"
+            KUBECONFORM_ARCHIVE="$(cygpath -w "$DL_DIR/$KUBECONFORM_TARGET_FILE")" \
+            KUBECONFORM_EXTRACT_DIR="$(cygpath -w "$EXTRACT_DIR")" \
+            powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:KUBECONFORM_ARCHIVE -DestinationPath $env:KUBECONFORM_EXTRACT_DIR -Force'
+            mv "$EXTRACT_DIR/$KUBECONFORM_EXEC_FILE" "$KUBECONFORM_TOOL_DIR/$KUBECONFORM_EXEC_FILE"
           else
             tar xzf "$DL_DIR/$KUBECONFORM_TARGET_FILE" -C "$KUBECONFORM_TOOL_DIR" $KUBECONFORM_EXEC_FILE
           fi
