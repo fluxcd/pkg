@@ -25,6 +25,14 @@ provisioner: kubernetes.io/aws-ebs
 reclaimPolicy: Delete
 volumeBindingMode: WaitForFirstConsumer
 ---
+apiVersion: storage.k8s.io/v1
+kind: CSIDriver
+metadata:
+  name: "%[1]s"
+spec:
+  attachRequired: false
+  podInfoOnMount: true
+---
 apiVersion: v1
 kind: Namespace
 metadata:

@@ -41,6 +41,7 @@ var ReconcileOrder = KindOrder{
 		"ClusterClass",
 		"RuntimeClass",
 		"PriorityClass",
+		"CSIDriver",
 		"StorageClass",
 		"VolumeSnapshotClass",
 		"IngressClass",

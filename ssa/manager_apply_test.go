@@ -255,7 +255,7 @@ func TestApplyAllStaged_PartialFailure(t *testing.T) {
 			// For applying the manifests from testdata/test12.yaml
 			{
 				APIGroups: []string{"", "rbac.authorization.k8s.io", "storage.k8s.io"},
-				Resources: []string{"namespaces", "clusterroles", "clusterrolebindings", "storageclasses"},
+				Resources: []string{"namespaces", "clusterroles", "clusterrolebindings", "storageclasses", "csidrivers"},
 				Verbs:     []string{"get", "list", "watch", "create", "update", "patch", "delete"},
 			},
 			// The ServiceAccount must have all the permissions it is indirectly granting
@@ -317,6 +317,7 @@ func TestApplyAllStaged_PartialFailure(t *testing.T) {
 		expected := []string{
 			fmt.Sprintf("Namespace/%s", id),
 			fmt.Sprintf("ClusterRole/%s", id),
+			fmt.Sprintf("CSIDriver/%s", id),
 			fmt.Sprintf("StorageClass/%s", id),
 			fmt.Sprintf("ClusterRoleBinding/%s", id),
 		}
@@ -352,6 +353,7 @@ func TestApplyAllStaged_PartialFailure(t *testing.T) {
 		expected := []string{
 			fmt.Sprintf("Namespace/%s", id),
 			fmt.Sprintf("ClusterRole/%s", id),
+			fmt.Sprintf("CSIDriver/%s", id),
 			fmt.Sprintf("StorageClass/%s", id),
 		}
 
