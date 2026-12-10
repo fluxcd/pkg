@@ -71,7 +71,11 @@ runs:
           echo "Installing kustomize to ${KUSTOMIZE_TOOL_DIR}"
           mkdir -p "$KUSTOMIZE_TOOL_DIR"
           if [[ "$OS" == "windows" ]]; then
-            unzip "$DL_DIR/$KUSTOMIZE_TARGET_FILE" "$KUSTOMIZE_EXEC_FILE" -d "$KUSTOMIZE_TOOL_DIR"
+            EXTRACT_DIR="$DL_DIR/extracted"
+            KUSTOMIZE_ARCHIVE="$(cygpath -w "$DL_DIR/$KUSTOMIZE_TARGET_FILE")" \
+            KUSTOMIZE_EXTRACT_DIR="$(cygpath -w "$EXTRACT_DIR")" \
+            powershell.exe -NoProfile -Command 'Expand-Archive -LiteralPath $env:KUSTOMIZE_ARCHIVE -DestinationPath $env:KUSTOMIZE_EXTRACT_DIR -Force'
+            mv "$EXTRACT_DIR/$KUSTOMIZE_EXEC_FILE" "$KUSTOMIZE_TOOL_DIR/$KUSTOMIZE_EXEC_FILE"
           else
             tar xzf "$DL_DIR/$KUSTOMIZE_TARGET_FILE" -C "$KUSTOMIZE_TOOL_DIR" $KUSTOMIZE_EXEC_FILE
           fi
