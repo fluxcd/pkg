@@ -18,6 +18,7 @@ package gogit
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"sort"
@@ -267,11 +268,22 @@ func (g *Client) cloneCommit(ctx context.Context, url, commit string, opts repos
 	if opts.Branch != "" {
 		cloneOpts.SingleBranch = g.singleBranch
 		cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(opts.Branch)
+	} else {
+		cloneOpts.ReferenceName = plumbing.HEAD
 	}
 
-	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	var repo *extgogit.Repository
+	// Keep the existing clone when a branch constrains the commit, when a
+	// ref may require tags, or when submodule initialization is requested.
+	if opts.ShallowClone && opts.Branch == "" && opts.RefName == "" && !opts.RecurseSubmodules && plumbing.IsHash(commit) {
+		repo, err = g.fetchShallowCommit(ctx, plumbing.NewHash(commit), cloneOpts)
+	}
+	shallowCommitClone := repo != nil
+	if err == nil && repo == nil {
+		repo, err = extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	}
 	if err != nil {
-		if err == transport.ErrEmptyRemoteRepository || err == transport.ErrRepositoryNotFound ||
+		if errors.Is(err, transport.ErrEmptyRemoteRepository) || errors.Is(err, transport.ErrRepositoryNotFound) ||
 			isRemoteBranchNotFoundErr(err, cloneOpts.ReferenceName.String()) {
 			return nil, git.ErrRepositoryNotFound{
 				Message: fmt.Sprintf("unable to clone: %s", err),
@@ -303,8 +315,60 @@ func (g *Client) cloneCommit(ctx context.Context, url, commit string, opts repos
 	}
 
 	g.repository = repo
+	g.shallowCommitClone = shallowCommitClone
 	g.sparseCheckoutDirectories = opts.SparseCheckoutDirectories
 	return build.CommitWithRef(cc, nil, cloneOpts.ReferenceName)
+}
+
+// fetchShallowCommit returns a nil repository when the remote rejects a
+// shallow fetch by SHA before writing any objects or refs to the storage.
+func (g *Client) fetchShallowCommit(ctx context.Context, hash plumbing.Hash, opts *extgogit.CloneOptions) (*extgogit.Repository, error) {
+	if _, err := g.storer.Reference(plumbing.HEAD); !errors.Is(err, plumbing.ErrReferenceNotFound) {
+		if err == nil {
+			err = extgogit.ErrRepositoryAlreadyExists
+		}
+		return nil, fmt.Errorf("unable to check repository state before shallow fetch: %w", err)
+	}
+
+	const fetchRef = "refs/flux/commit"
+	remoteConfig := &config.RemoteConfig{Name: opts.RemoteName, URLs: []string{opts.URL}}
+	remote := extgogit.NewRemote(g.storer, remoteConfig)
+	if err := remote.FetchContext(ctx, &extgogit.FetchOptions{
+		RefSpecs:     []config.RefSpec{config.RefSpec(hash.String() + ":" + fetchRef)},
+		Depth:        1,
+		Tags:         extgogit.NoTags,
+		Auth:         opts.Auth,
+		ClientCert:   opts.ClientCert,
+		ClientKey:    opts.ClientKey,
+		CABundle:     opts.CABundle,
+		ProxyOptions: opts.ProxyOptions,
+	}); err != nil {
+		if errors.Is(err, extgogit.ErrExactSHA1NotSupported) || isShallowCommitRejected(err) {
+			return nil, nil
+		}
+		return nil, fmt.Errorf("unable to shallow fetch commit '%s': %w", hash, err)
+	}
+
+	repo, err := extgogit.Init(g.storer, g.worktreeFS)
+	if err != nil {
+		return nil, fmt.Errorf("unable to initialize shallow repository: %w", err)
+	}
+	if _, err := repo.CreateRemote(remoteConfig); err != nil {
+		return nil, fmt.Errorf("unable to configure shallow repository remote: %w", err)
+	}
+	if err := g.storer.RemoveReference(fetchRef); err != nil {
+		return nil, fmt.Errorf("unable to remove temporary shallow fetch ref: %w", err)
+	}
+	return repo, nil
+}
+
+// go-git flattens upload-pack response errors. Only fall back on policy
+// rejections during response decoding, before it writes the shallow boundary
+// or starts unpacking objects.
+func isShallowCommitRejected(err error) bool {
+	message, ok := strings.CutPrefix(err.Error(), "error decoding upload-pack response: ")
+	return ok && (strings.Contains(message, "not our ref") ||
+		strings.Contains(message, "unadvertised object") || strings.Contains(message, "shallow not supported"))
 }
 
 func (g *Client) cloneSemVer(ctx context.Context, url, semverTag string, opts repository.CloneConfig) (*git.Commit, error) {
