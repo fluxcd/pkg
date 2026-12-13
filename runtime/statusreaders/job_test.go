@@ -18,6 +18,7 @@ package statusreaders
 
 import (
 	"testing"
+	"time"
 
 	. "github.com/onsi/gomega"
 	batchv1 "k8s.io/api/batch/v1"
@@ -67,15 +68,27 @@ func Test_jobConditions(t *testing.T) {
 		g.Expect(result.Message).To(ContainSubstring("Job Completed"))
 	})
 
-	t.Run("suspended job returns Current status", func(t *testing.T) {
+	t.Run("job suspended past the threshold returns Current status", func(t *testing.T) {
 		g := NewWithT(t)
 		suspend := true
+		suspendedAt := metav1.NewTime(time.Now().Add(-time.Hour))
 		job := &batchv1.Job{
-			Name: "job",
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "job",
+				CreationTimestamp: suspendedAt,
+			},
 			Spec: batchv1.JobSpec{
 				Suspend: &suspend,
 			},
-			Status: batchv1.JobStatus{},
+			Status: batchv1.JobStatus{
+				Conditions: []batchv1.JobCondition{
+					{
+						Type:               batchv1.JobSuspended,
+						Status:             corev1.ConditionTrue,
+						LastTransitionTime: suspendedAt,
+					},
+				},
+			},
 		}
 		us, err := patch.ToUnstructured(job)
 		g.Expect(err).ToNot(HaveOccurred())
@@ -178,6 +191,110 @@ func Test_jobConditions(t *testing.T) {
 	})
 }
 
+func Test_jobConditionsSuspendThreshold(t *testing.T) {
+	now := time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)
+	suspend := true
+
+	suspendedJob := func(t *testing.T, creation time.Time, suspendedCondition *batchv1.JobCondition) *unstructured.Unstructured {
+		t.Helper()
+		g := NewWithT(t)
+		job := &batchv1.Job{
+			Spec: batchv1.JobSpec{
+				Suspend: &suspend,
+			},
+		}
+		if !creation.IsZero() {
+			job.CreationTimestamp = metav1.NewTime(creation)
+		}
+		if suspendedCondition != nil {
+			job.Status.Conditions = []batchv1.JobCondition{*suspendedCondition}
+		}
+		us, err := patch.ToUnstructured(job)
+		g.Expect(err).ToNot(HaveOccurred())
+		return us
+	}
+	suspendedAt := func(at time.Time) *batchv1.JobCondition {
+		return &batchv1.JobCondition{
+			Type:               batchv1.JobSuspended,
+			Status:             corev1.ConditionTrue,
+			LastTransitionTime: metav1.NewTime(at),
+		}
+	}
+
+	tests := []struct {
+		name string
+		job  func(t *testing.T) *unstructured.Unstructured
+		want status.Status
+	}{
+		{
+			name: "recently suspended old job returns InProgress",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-48*time.Hour), suspendedAt(now.Add(-time.Second)))
+			},
+			want: status.InProgressStatus,
+		},
+		{
+			name: "suspended just below the threshold returns InProgress",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-48*time.Hour), suspendedAt(now.Add(-29*time.Second)))
+			},
+			want: status.InProgressStatus,
+		},
+		{
+			name: "suspended exactly at the threshold returns Current",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-48*time.Hour), suspendedAt(now.Add(-30*time.Second)))
+			},
+			want: status.CurrentStatus,
+		},
+		{
+			name: "long suspended job returns Current",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-48*time.Hour), suspendedAt(now.Add(-time.Hour)))
+			},
+			want: status.CurrentStatus,
+		},
+		{
+			name: "no suspended condition falls back to creation timestamp",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-time.Hour), nil)
+			},
+			want: status.CurrentStatus,
+		},
+		{
+			name: "no condition and no creation timestamp returns InProgress",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, time.Time{}, nil)
+			},
+			want: status.InProgressStatus,
+		},
+		{
+			name: "suspended condition in the future returns InProgress",
+			job: func(t *testing.T) *unstructured.Unstructured {
+				return suspendedJob(t, now.Add(-48*time.Hour), suspendedAt(now.Add(5*time.Second)))
+			},
+			want: status.InProgressStatus,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			result, err := jobConditionsAt(tt.job(t), DefaultJobSuspendThreshold, now)
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(result.Status).To(Equal(tt.want))
+		})
+	}
+
+	t.Run("zero threshold returns Current immediately", func(t *testing.T) {
+		g := NewWithT(t)
+		us := suspendedJob(t, now, suspendedAt(now))
+		result, err := jobConditionsAt(us, 0, now)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(result.Status).To(Equal(status.CurrentStatus))
+	})
+}
+
 func Test_ComputeJobStatus(t *testing.T) {
 	t.Run("returns Unknown status when jobConditions fails", func(t *testing.T) {
 		g := NewWithT(t)
@@ -219,5 +336,42 @@ func Test_ComputeJobStatus(t *testing.T) {
 		result := ComputeJobStatus(us)
 		g.Expect(result.Status).To(Equal(status.CurrentStatus))
 		g.Expect(result.Message).To(ContainSubstring("Job Completed"))
+	})
+
+	t.Run("recently suspended job returns InProgress by default", func(t *testing.T) {
+		g := NewWithT(t)
+		suspend := true
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "job",
+				CreationTimestamp: metav1.Now(),
+			},
+			Spec: batchv1.JobSpec{
+				Suspend: &suspend,
+			},
+		}
+		us, err := patch.ToUnstructured(job)
+		g.Expect(err).ToNot(HaveOccurred())
+		result := ComputeJobStatus(us)
+		g.Expect(result.Status).To(Equal(status.InProgressStatus))
+	})
+
+	t.Run("zero suspend threshold returns Current for a recently suspended job", func(t *testing.T) {
+		g := NewWithT(t)
+		suspend := true
+		job := &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              "job",
+				CreationTimestamp: metav1.Now(),
+			},
+			Spec: batchv1.JobSpec{
+				Suspend: &suspend,
+			},
+		}
+		us, err := patch.ToUnstructured(job)
+		g.Expect(err).ToNot(HaveOccurred())
+		result := ComputeJobStatusWithOptions(us, WithSuspendThreshold(0))
+		g.Expect(result.Status).To(Equal(status.CurrentStatus))
+		g.Expect(result.Message).To(Equal("Job is suspended"))
 	})
 }
