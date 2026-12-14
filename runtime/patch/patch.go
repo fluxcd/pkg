@@ -309,8 +309,10 @@ func (h *Helper) patchStatusConditions(ctx context.Context, obj client.Object, f
 		Jitter:   1.0,
 	}
 
-	// Start the backoff loop and return errors if any.
-	return wait.ExponentialBackoff(backoff, func() (bool, error) {
+	// Start the backoff loop and return errors if any. If every attempt
+	// conflicts, return the last conflict instead of the timeout error.
+	var lastErr error
+	err := wait.ExponentialBackoff(backoff, func() (bool, error) {
 		latest, ok := before.DeepCopyObject().(conditions.Setter)
 		if !ok {
 			return false, errors.Errorf("object %s doesn't satisfy conditions.Setter, cannot patch", latest.GetObjectKind())
@@ -334,6 +336,7 @@ func (h *Helper) patchStatusConditions(ctx context.Context, obj client.Object, f
 		switch {
 		case apierrors.IsConflict(err):
 			// Requeue.
+			lastErr = err
 			return false, nil
 		case err != nil:
 			return false, err
@@ -341,6 +344,10 @@ func (h *Helper) patchStatusConditions(ctx context.Context, obj client.Object, f
 			return true, nil
 		}
 	})
+	if wait.Interrupted(err) && lastErr != nil {
+		return lastErr
+	}
+	return err
 }
 
 // calculatePatch returns the before/after objects to be given in a controller-runtime patch, scoped down to the
