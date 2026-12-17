@@ -28,6 +28,7 @@ import (
 	extgogit "github.com/go-git/go-git/v5"
 	"github.com/go-git/go-git/v5/config"
 	"github.com/go-git/go-git/v5/plumbing"
+	"github.com/go-git/go-git/v5/plumbing/object"
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/storage/memory"
 
@@ -354,17 +355,14 @@ func (g *Client) cloneSemVer(ctx context.Context, url, semverTag string, opts re
 
 	tags := make(map[string]string)
 	tagTimestamps := make(map[string]time.Time)
+	tagCommits := make(map[string]plumbing.Hash)
 	if err = repoTags.ForEach(func(t *plumbing.Reference) error {
-		revision := plumbing.Revision(t.Name().String())
-		hash, err := repo.ResolveRevision(revision)
+		commit, err := tagCommit(repo, t.Hash())
 		if err != nil {
-			return fmt.Errorf("unable to resolve tag revision: %w", err)
-		}
-		commit, err := repo.CommitObject(*hash)
-		if err != nil {
-			return fmt.Errorf("unable to resolve commit of a tag revision: %w", err)
+			return fmt.Errorf("unable to resolve commit of tag '%s': %w", t.Name().Short(), err)
 		}
 		tagTimestamps[t.Name().Short()] = commit.Committer.When
+		tagCommits[t.Name().Short()] = commit.Hash
 
 		tags[t.Name().Short()] = t.Strings()[1]
 		return nil
@@ -415,7 +413,7 @@ func (g *Client) cloneSemVer(ctx context.Context, url, semverTag string, opts re
 		return nil, fmt.Errorf("unable to find reference for tag '%s': %w", t, err)
 	}
 	err = w.Checkout(&extgogit.CheckoutOptions{
-		Branch:                    tagRef.Name(),
+		Hash:                      tagCommits[t],
 		SparseCheckoutDirectories: opts.SparseCheckoutDirectories,
 	})
 	if err != nil {
@@ -575,4 +573,25 @@ func filterRefs(refs []*plumbing.Reference, currentRef plumbing.ReferenceName) s
 
 func isRemoteBranchNotFoundErr(err error, ref string) bool {
 	return strings.Contains(err.Error(), fmt.Sprintf("couldn't find remote ref '%s'", ref))
+}
+
+const maxTagChainDepth = 16
+
+// tagCommit returns the commit a tag points to, following tags that point to other tags.
+func tagCommit(repo *extgogit.Repository, hash plumbing.Hash) (*object.Commit, error) {
+	for range maxTagChainDepth {
+		obj, err := repo.Object(plumbing.AnyObject, hash)
+		if err != nil {
+			return nil, err
+		}
+		switch o := obj.(type) {
+		case *object.Commit:
+			return o, nil
+		case *object.Tag:
+			hash = o.Target
+		default:
+			return nil, fmt.Errorf("%w: %s", object.ErrUnsupportedObject, obj.Type())
+		}
+	}
+	return nil, fmt.Errorf("tag chain exceeds %d levels", maxTagChainDepth)
 }
