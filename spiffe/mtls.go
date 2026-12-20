@@ -41,11 +41,7 @@ import (
 // direction. The TLS hostname is not used for peer verification; the SPIFFE
 // identity is verified instead.
 func BuildTLSConfig(source mtls.Source, peers ...string) (*tls.Config, error) {
-	if source == nil {
-		return nil, errors.New("SPIFFE TLS source is required")
-	}
-
-	authorizer, err := buildAuthorizer(source, peers)
+	authorizer, err := buildTLSAuthorizer(source, peers...)
 	if err != nil {
 		return nil, err
 	}
@@ -61,7 +57,13 @@ func BuildTLSConfig(source mtls.Source, peers ...string) (*tls.Config, error) {
 	}, nil
 }
 
-func buildAuthorizer(source mtls.Source, peers []string) (tlsconfig.Authorizer, error) {
+// buildTLSAuthorizer returns a SPIFFE peer authorizer that matches any of the
+// given SPIFFE IDs, ID prefixes, trust domains or the `spiffe://self` forms,
+// where the trust domain is taken from the local X.509-SVID.
+func buildTLSAuthorizer(source mtls.Source, peers ...string) (tlsconfig.Authorizer, error) {
+	if source == nil {
+		return nil, errors.New("SPIFFE TLS source is required")
+	}
 	if len(peers) == 0 {
 		return nil, errors.New("at least one SPIFFE peer is required")
 	}

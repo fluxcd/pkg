@@ -36,7 +36,6 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	. "github.com/onsi/gomega"
 	"github.com/spiffe/go-spiffe/v2/proto/spiffe/workload"
-	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"github.com/spiffe/go-spiffe/v2/workloadapi"
 	"google.golang.org/grpc"
 	corev1 "k8s.io/api/core/v1"
@@ -46,7 +45,6 @@ import (
 	"github.com/fluxcd/pkg/auth/actionsoidc"
 	"github.com/fluxcd/pkg/auth/kubernetes"
 	"github.com/fluxcd/pkg/cache"
-	"github.com/fluxcd/pkg/spiffe/brokerapi"
 )
 
 func TestNewAccessCredential(t *testing.T) {
@@ -511,28 +509,6 @@ func TestNewAccessCredential_GCPWorkloadIdentityProviderCacheKey(t *testing.T) {
 	g.Expect(got).To(Equal(&mockCredential{token: "token-wip-a"}))
 }
 
-type mockBrokerAPIClient struct {
-	t        *testing.T
-	token    string
-	calls    int
-	refs     []brokerapi.KubernetesObjectReference
-	requests [][]string
-}
-
-func (m *mockBrokerAPIClient) Close() error {
-	return nil
-}
-
-func (m *mockBrokerAPIClient) FetchJWTSVID(_ context.Context, ref brokerapi.KubernetesObjectReference,
-	audiences []string) (*jwtsvid.SVID, error) {
-
-	m.t.Helper()
-	m.calls++
-	m.refs = append(m.refs, ref)
-	m.requests = append(m.requests, audiences)
-	return jwtsvid.ParseInsecure(m.token, audiences)
-}
-
 type fakeWorkloadAPI struct {
 	workload.UnimplementedSpiffeWorkloadAPIServer
 
@@ -595,26 +571,24 @@ func TestNewAccessCredentialSPIFFE(t *testing.T) {
 		Namespace: "flux-system",
 		UID:       "object-uid",
 	}
-	brokerAPIClient := &mockBrokerAPIClient{
-		t:     t,
-		token: newSPIFFEJWTSVID(t, []string{"audience1", "audience2"}, time.Hour),
-	}
+	token := newSPIFFEJWTSVID(t, []string{"audience1", "audience2"}, time.Hour)
+	brokerAPIClient := newTestBrokerAPIClient(t, token)
 	provider := spiffeMockProvider(t)
-	provider.paramOIDCToken = brokerAPIClient.token
+	provider.paramOIDCToken = token
 
 	opts := spiffeOptions(object, brokerAPIClient)
 	credential, err := auth.NewAccessCredential(ctx, provider, opts...)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(credential).To(Equal(&mockCredential{token: "mock-access-token"}))
-	g.Expect(brokerAPIClient.calls).To(Equal(1))
-	g.Expect(brokerAPIClient.refs).To(Equal([]brokerapi.KubernetesObjectReference{{
-		Group:     "source.toolkit.fluxcd.io",
-		Kind:      "OCIRepository",
-		Namespace: "flux-system",
-		Name:      "object",
-		UID:       "object-uid",
-	}}))
-	g.Expect(brokerAPIClient.requests).To(Equal([][]string{{"audience1", "audience2"}}))
+	g.Expect(brokerAPIClient.Calls()).To(Equal(1))
+	refs := brokerAPIClient.References()
+	g.Expect(refs).To(HaveLen(1))
+	g.Expect(refs[0].GetType().GetGroup()).To(Equal("source.toolkit.fluxcd.io"))
+	g.Expect(refs[0].GetType().GetPlural()).To(Equal("ocirepositories"))
+	g.Expect(refs[0].GetKey().GetNamespace()).To(Equal("flux-system"))
+	g.Expect(refs[0].GetKey().GetName()).To(Equal("object"))
+	g.Expect(refs[0].GetUid()).To(Equal("object-uid"))
+	g.Expect(brokerAPIClient.Requests()).To(Equal([][]string{{"audience1", "audience2"}}))
 }
 
 func TestNewAccessCredentialSPIFFECacheKey(t *testing.T) {
@@ -624,10 +598,8 @@ func TestNewAccessCredentialSPIFFECacheKey(t *testing.T) {
 	tokenCache, err := cache.NewTokenCache(3)
 	g.Expect(err).NotTo(HaveOccurred())
 
-	brokerAPIClient := &mockBrokerAPIClient{
-		t:     t,
-		token: newSPIFFEJWTSVID(t, []string{"audience1", "audience2"}, time.Hour),
-	}
+	token := newSPIFFEJWTSVID(t, []string{"audience1", "audience2"}, time.Hour)
+	brokerAPIClient := newTestBrokerAPIClient(t, token)
 	provider := spiffeMockProvider(t)
 
 	objectA := &corev1.ServiceAccount{
@@ -647,14 +619,16 @@ func TestNewAccessCredentialSPIFFECacheKey(t *testing.T) {
 			spiffeOptionsWithCache(objectA, brokerAPIClient, tokenCache)...)
 		g.Expect(err).NotTo(HaveOccurred())
 	}
-	g.Expect(brokerAPIClient.calls).To(Equal(1))
+	g.Expect(brokerAPIClient.Calls()).To(Equal(1))
 
 	// Same ServiceAccount, different object: a new SPIFFE JWT-SVID is fetched.
 	_, err = auth.NewAccessCredential(ctx, provider,
 		spiffeOptionsWithCache(objectB, brokerAPIClient, tokenCache)...)
 	g.Expect(err).NotTo(HaveOccurred())
-	g.Expect(brokerAPIClient.calls).To(Equal(2))
-	g.Expect(brokerAPIClient.refs[1].UID).To(Equal("object-b-uid"))
+	g.Expect(brokerAPIClient.Calls()).To(Equal(2))
+	refs := brokerAPIClient.References()
+	g.Expect(refs).To(HaveLen(2))
+	g.Expect(refs[1].GetUid()).To(Equal("object-b-uid"))
 }
 
 func TestNewAccessCredentialSPIFFEWorkloadAPI(t *testing.T) {
@@ -931,14 +905,14 @@ func spiffeWorkloadAPIMockProvider(t *testing.T) *mockProvider {
 	}
 }
 
-func spiffeOptions(object *corev1.ServiceAccount, brokerAPIClient brokerapi.Interface) []auth.Option {
+func spiffeOptions(object *corev1.ServiceAccount, brokerAPIClient *testBrokerAPIClient) []auth.Option {
 	return []auth.Option{
 		auth.WithServiceAccountName("spiffe-sa"),
 		auth.WithObject("source.toolkit.fluxcd.io", "OCIRepository", object),
 		auth.WithCredentialProvider(cryptov1.CredentialProviderSPIFFE),
 		auth.WithCredentialType(cryptov1.CredentialTypeJWT),
 		auth.WithCredentialAudiences("audience1", "audience2"),
-		auth.WithSPIFFEBrokerAPI(brokerAPIClient),
+		auth.WithSPIFFEBrokerAPI(brokerAPIClient.client),
 		auth.WithScopes("scope1", "scope2"),
 		auth.WithAWSRegion("us-east-1"),
 		auth.WithAWSSTSEndpoint("https://sts.some-cloud.io"),
@@ -947,7 +921,7 @@ func spiffeOptions(object *corev1.ServiceAccount, brokerAPIClient brokerapi.Inte
 	}
 }
 
-func spiffeOptionsWithCache(object *corev1.ServiceAccount, brokerAPIClient brokerapi.Interface,
+func spiffeOptionsWithCache(object *corev1.ServiceAccount, brokerAPIClient *testBrokerAPIClient,
 	tokenCache *cache.TokenCache) []auth.Option {
 	return append(spiffeOptions(object, brokerAPIClient), auth.WithCache(*tokenCache))
 }
@@ -964,7 +938,7 @@ func newSPIFFEJWTSVID(t *testing.T, audiences []string, ttl time.Duration) strin
 		t.Fatalf("failed to create JWT signer: %v", err)
 	}
 	claims, err := json.Marshal(map[string]any{
-		"sub": "spiffe://example.org/ns/flux-system/ocirepository/object",
+		"sub": testSPIFFEID,
 		"aud": audiences,
 		"exp": time.Now().Add(ttl).Unix(),
 		"iat": time.Now().Add(-time.Minute).Unix(),
