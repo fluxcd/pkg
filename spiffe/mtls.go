@@ -21,20 +21,12 @@ import (
 	"errors"
 	"fmt"
 
-	"github.com/spiffe/go-spiffe/v2/bundle/x509bundle"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/spiffeid"
 	"github.com/spiffe/go-spiffe/v2/spiffetls/tlsconfig"
-	"github.com/spiffe/go-spiffe/v2/svid/x509svid"
 
 	cryptov1 "github.com/fluxcd/pkg/apis/crypto/v1"
 )
-
-// TLSSource provides the X.509-SVID and trust bundles used to build a TLS
-// configuration. It is implemented by *workloadapi.X509Source.
-type TLSSource interface {
-	x509svid.Source
-	x509bundle.Source
-}
 
 // BuildTLSConfig returns a TLS configuration for mutual TLS with SPIFFE
 // X.509-SVIDs. It presents the X.509-SVID from source and authorizes peers
@@ -48,7 +40,7 @@ type TLSSource interface {
 // authorization in each direction should build a configuration for each
 // direction. The TLS hostname is not used for peer verification; the SPIFFE
 // identity is verified instead.
-func BuildTLSConfig(source TLSSource, peers ...string) (*tls.Config, error) {
+func BuildTLSConfig(source mtls.Source, peers ...string) (*tls.Config, error) {
 	if source == nil {
 		return nil, errors.New("SPIFFE TLS source is required")
 	}
@@ -69,7 +61,7 @@ func BuildTLSConfig(source TLSSource, peers ...string) (*tls.Config, error) {
 	}, nil
 }
 
-func buildAuthorizer(source TLSSource, peers []string) (tlsconfig.Authorizer, error) {
+func buildAuthorizer(source mtls.Source, peers []string) (tlsconfig.Authorizer, error) {
 	if len(peers) == 0 {
 		return nil, errors.New("at least one SPIFFE peer is required")
 	}
@@ -89,7 +81,7 @@ func buildAuthorizer(source TLSSource, peers []string) (tlsconfig.Authorizer, er
 	return tlsconfig.AdaptMatcher(matchAnyOf(matchers...)), nil
 }
 
-func peerMatcher(source TLSSource, peer cryptov1.SPIFFEPeerAuthorization) (spiffeid.Matcher, error) {
+func peerMatcher(source mtls.Source, peer cryptov1.SPIFFEPeerAuthorization) (spiffeid.Matcher, error) {
 	if peer.UseSelfTrustDomain {
 		svid, err := source.GetX509SVID()
 		if err != nil {

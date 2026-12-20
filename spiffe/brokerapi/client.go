@@ -23,6 +23,7 @@ import (
 	"strings"
 
 	brokerpb "github.com/spiffe/go-spiffe/v2/exp/proto/spiffe/broker"
+	"github.com/spiffe/go-spiffe/v2/mtls"
 	"github.com/spiffe/go-spiffe/v2/svid/jwtsvid"
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/credentials"
@@ -70,7 +71,7 @@ var _ Client = (*client)(nil)
 // The connection authenticates with the X.509-SVID from source and authorizes
 // the Broker API endpoint with any of brokerIDs. Each ID may be an exact SPIFFE ID
 // or an ID prefix, as parsed by cryptov1.ParseSPIFFEID.
-func New(endpoint string, brokerIDs []string, source spiffe.TLSSource) (Client, error) {
+func New(endpoint string, brokerIDs []string, source mtls.Source) (Client, error) {
 	if endpoint == "" {
 		return nil, errors.New("SPIFFE Broker API endpoint is required")
 	}
