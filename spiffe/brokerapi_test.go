@@ -14,32 +14,15 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-package brokerapi
+package spiffe
 
 import (
+	"context"
 	"testing"
 
+	"github.com/onsi/gomega"
 	brokerpb "github.com/spiffe/go-spiffe/v2/exp/proto/spiffe/broker"
 )
-
-func TestBrokerAPITarget(t *testing.T) {
-	tests := []struct {
-		endpoint string
-		want     string
-	}{
-		{endpoint: "spire-server.spire.svc:443", want: "dns:///spire-server.spire.svc:443"},
-		{endpoint: "dns:///spire-server.spire.svc:443", want: "dns:///spire-server.spire.svc:443"},
-		{endpoint: "passthrough:///127.0.0.1:1234", want: "passthrough:///127.0.0.1:1234"},
-		{endpoint: "unix:///tmp/broker.sock", want: "unix:///tmp/broker.sock"},
-	}
-	for _, tt := range tests {
-		t.Run(tt.endpoint, func(t *testing.T) {
-			if got := brokerAPITarget(tt.endpoint); got != tt.want {
-				t.Fatalf("brokerAPITarget(%q) = %q, want %q", tt.endpoint, got, tt.want)
-			}
-		})
-	}
-}
 
 func TestKubernetesObjectReference(t *testing.T) {
 	ref, err := (KubernetesObjectReference{
@@ -47,7 +30,7 @@ func TestKubernetesObjectReference(t *testing.T) {
 		Namespace: "flux-system",
 		Name:      "my-repo",
 		UID:       "b7b1b3b4-0000-0000-0000-000000000000",
-	}).workloadReference()
+	}).WorkloadReference()
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
@@ -95,7 +78,7 @@ func TestKubernetesObjectReferenceKind(t *testing.T) {
 			ref, err := (KubernetesObjectReference{
 				Kind: tt.kind,
 				Name: "my-object",
-			}).workloadReference()
+			}).WorkloadReference()
 			if err != nil {
 				t.Fatalf("unexpected error: %v", err)
 			}
@@ -121,9 +104,19 @@ func TestKubernetesObjectReferenceValidation(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			if _, err := tt.ref.workloadReference(); err == nil {
+			if _, err := tt.ref.WorkloadReference(); err == nil {
 				t.Fatal("expected an error")
 			}
 		})
 	}
+}
+
+func TestNewValidatesBrokerIDs(t *testing.T) {
+	g := gomega.NewWithT(t)
+
+	_, err := NewBrokerAPIClient(context.Background(), nil, nil)
+	g.Expect(err).To(gomega.MatchError("at least one SPIFFE Broker ID is required"))
+
+	_, err = NewBrokerAPIClient(context.Background(), []string{"spiffe://example.org/agent", ""}, nil)
+	g.Expect(err).To(gomega.MatchError("SPIFFE Broker ID at index 1 is empty"))
 }

@@ -18,7 +18,6 @@ package auth
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -31,7 +30,7 @@ import (
 	"github.com/fluxcd/pkg/auth/actionsoidc"
 	"github.com/fluxcd/pkg/auth/kubernetes"
 	"github.com/fluxcd/pkg/cache"
-	"github.com/fluxcd/pkg/spiffe/brokerapi"
+	"github.com/fluxcd/pkg/spiffe"
 )
 
 // NewAccessCredential returns an access credential for accessing resources in
@@ -147,22 +146,35 @@ func (o *Options) newIdentityCredential(ctx context.Context, audiences []string)
 // spiffeBrokerAPICredential fetches a JWT-SVID for the entitled object from the
 // SPIFFE Broker API.
 func (o *Options) spiffeBrokerAPICredential(ctx context.Context, audiences []string) (Credential, error) {
-	if o.ObjectReference.Kind == "" {
-		return nil, errors.New("object reference is required for the SPIFFE credential provider with the SPIFFE Broker API")
-	}
-
-	svid, err := o.SPIFFEBrokerAPI.FetchJWTSVID(ctx, brokerapi.KubernetesObjectReference{
+	ref, err := spiffe.KubernetesObjectReference{
 		Group:     o.ObjectReference.APIGroup,
 		Kind:      o.ObjectReference.Kind,
 		Namespace: o.ObjectReference.Namespace,
 		Name:      o.ObjectReference.Name,
 		UID:       o.ObjectReference.UID,
-	}, audiences)
+	}.WorkloadReference()
+	if err != nil {
+		return nil, fmt.Errorf("failed to create workload reference for kubernetes object reference: %w", err)
+	}
+
+	src, err := o.SPIFFEBrokerAPI.NewJWTSource(ctx, ref)
+	if err != nil {
+		return nil, fmt.Errorf("failed to create JWT source for kubernetes object reference: %w", err)
+	}
+	defer func() { _ = src.Close() }()
+
+	var params jwtsvid.Params
+	if len(audiences) > 0 {
+		params.Audience = audiences[0]
+		params.ExtraAudiences = audiences[1:]
+	}
+	svid, err := src.FetchJWTSVID(ctx, params)
 	if err != nil {
 		return nil, fmt.Errorf("failed to fetch SPIFFE JWT-SVID for object '%s/%s %s/%s': %w",
 			o.ObjectReference.APIGroup, o.ObjectReference.Kind,
 			o.ObjectReference.Namespace, o.ObjectReference.Name, err)
 	}
+
 	return newJWTCredential(cryptov1.CredentialProviderSPIFFE, svid.Marshal())
 }
 

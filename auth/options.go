@@ -22,12 +22,12 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/spiffe/go-spiffe/v2/exp/brokerapi"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	cryptov1 "github.com/fluxcd/pkg/apis/crypto/v1"
 	"github.com/fluxcd/pkg/auth/kubernetes"
 	"github.com/fluxcd/pkg/cache"
-	"github.com/fluxcd/pkg/spiffe/brokerapi"
 )
 
 // Option is a functional option for the auth package.
@@ -38,7 +38,7 @@ type Option func(*Options)
 type Options struct {
 	Client          client.Client
 	Cache           *cache.TokenCache
-	SPIFFEBrokerAPI brokerapi.Interface
+	SPIFFEBrokerAPI *brokerapi.Client
 
 	// Object entitled to the identity.
 	ObjectReference ObjectReference
@@ -214,7 +214,7 @@ func WithCache(cache cache.TokenCache) Option {
 // WithSPIFFEBrokerAPI sets the client used to fetch JWT-SVIDs for the `spiffe`
 // credential provider. When unset, JWT-SVIDs are fetched from the SPIFFE
 // Workload API instead.
-func WithSPIFFEBrokerAPI(client brokerapi.Interface) Option {
+func WithSPIFFEBrokerAPI(client *brokerapi.Client) Option {
 	return func(o *Options) {
 		o.SPIFFEBrokerAPI = client
 	}
