@@ -513,6 +513,87 @@ func TestClone_cloneSemVer(t *testing.T) {
 	}
 }
 
+func TestClone_cloneSemVer_nestedTags(t *testing.T) {
+	now := time.Now()
+
+	repo, path, err := initRepo(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	commits := make(map[string]string)
+
+	c1, err := commitFile(repo, "tag", "v1.0.0", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	v100, err := tag(repo, c1, true, "v1.0.0", now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits["v1.0.0"] = c1.String()
+
+	if _, err = tag(repo, v100.Hash(), true, "v1.1.0", now.Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	commits["v1.1.0"] = c1.String()
+
+	v111, err := tag(repo, v100.Hash(), true, "v1.1.1-nested", now.Add(time.Minute))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = commitFile(repo, "tag", "head", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = tag(repo, v111.Hash(), true, "v1.2.0", now.Add(time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+	commits["v1.2.0"] = c1.String()
+
+	tests := []struct {
+		name       string
+		constraint string
+		expectTag  string
+	}{
+		{
+			name:       "Resolves a commit tag next to a nested tag",
+			constraint: "<1.1.0",
+			expectTag:  "v1.0.0",
+		},
+		{
+			name:       "Resolves a tag pointing at a tag",
+			constraint: "~1.1.0",
+			expectTag:  "v1.1.0",
+		},
+		{
+			name:       "Resolves a chain of tags",
+			constraint: ">=1.2.0",
+			expectTag:  "v1.2.0",
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			tmpDir := t.TempDir()
+			ggc, err := NewClient(tmpDir, nil)
+			g.Expect(err).ToNot(HaveOccurred())
+
+			cc, err := ggc.Clone(context.TODO(), path, repository.CloneConfig{
+				SemVer:       tt.constraint,
+				ShallowClone: true,
+			})
+			g.Expect(err).ToNot(HaveOccurred())
+			g.Expect(cc.String()).To(Equal(tt.expectTag + "@" + git.HashTypeSHA1 + ":" + commits[tt.expectTag]))
+			g.Expect(os.ReadFile(filepath.Join(tmpDir, "tag"))).To(BeEquivalentTo("v1.0.0"))
+			g.Expect(cc.ReferencingTag).ToNot(BeNil())
+			g.Expect(git.IsAnnotatedTag(*cc.ReferencingTag)).To(BeTrue())
+			g.Expect(cc.ReferencingTag.Message).To(Equal(fmt.Sprintf("Annotated tag for: %s\n", tt.expectTag)))
+		})
+	}
+}
+
 func TestClone_cloneRefName(t *testing.T) {
 	g := NewWithT(t)
 
