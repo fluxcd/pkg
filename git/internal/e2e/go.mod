@@ -14,7 +14,7 @@ replace (
 
 require (
 	github.com/fluxcd/go-git-providers v0.29.0
-	github.com/fluxcd/pkg/auth v0.74.0
+	github.com/fluxcd/pkg/auth v0.75.0
 	github.com/fluxcd/pkg/git v0.60.0
 	github.com/fluxcd/pkg/gittestserver v0.34.0
 	github.com/fluxcd/pkg/ssh v0.32.0
