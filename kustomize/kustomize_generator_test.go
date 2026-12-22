@@ -18,6 +18,7 @@ package kustomize_test
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -193,6 +194,80 @@ func Test_SecureBuild_rel_basedir(t *testing.T) {
 
 	_, err := kustomize.SecureBuild("testdata/relbase", "testdata/relbase/clusters/staging/flux-system", false)
 	g.Expect(err).ToNot(HaveOccurred())
+}
+
+func Test_SecureBuild_PostBuildFunc_concurrent(t *testing.T) {
+	g := NewWithT(t)
+
+	tmpDir, err := testTempDir(t)
+	g.Expect(err).ToNot(HaveOccurred())
+	writePostBuildFuncFixture(g, tmpDir)
+
+	// Builds from another goroutine reset the global OpenAPI schema, which
+	// ResMap.Replace reads to compute resource IDs. Run with -race.
+	stop := make(chan struct{})
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			select {
+			case <-stop:
+				return
+			default:
+				_, _ = kustomize.SecureBuild(tmpDir, tmpDir, false)
+			}
+		}
+	}()
+	defer func() {
+		close(stop)
+		<-done
+	}()
+
+	for range 10 {
+		var out []byte
+		_, err := kustomize.SecureBuild(tmpDir, tmpDir, false,
+			kustomize.WithPostBuildFunc(func(m resmap.ResMap) error {
+				for _, res := range m.Resources() {
+					if _, err := m.Replace(res); err != nil {
+						return err
+					}
+				}
+				var err error
+				out, err = m.AsYaml()
+				return err
+			}))
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(string(out)).To(ContainSubstring("kind: Widget"))
+	}
+}
+
+func Test_SecureBuild_PostBuildFunc_error(t *testing.T) {
+	g := NewWithT(t)
+
+	tmpDir, err := testTempDir(t)
+	g.Expect(err).ToNot(HaveOccurred())
+	writePostBuildFuncFixture(g, tmpDir)
+
+	fnErr := errors.New("post-build failure")
+	res, err := kustomize.SecureBuild(tmpDir, tmpDir, false,
+		kustomize.WithPostBuildFunc(func(resmap.ResMap) error {
+			return fnErr
+		}))
+	g.Expect(err).To(MatchError(fnErr))
+	g.Expect(res).To(BeNil())
+}
+
+// writePostBuildFuncFixture writes a kustomization with a custom kind, which
+// is not in kyaml's precomputed scope table, so that computing its resource
+// ID reads the global OpenAPI schema.
+func writePostBuildFuncFixture(g Gomega, dir string) {
+	files := map[string]string{
+		"kustomization.yaml": "resources:\n- widget.yaml\n",
+		"widget.yaml":        "apiVersion: example.com/v1\nkind: Widget\nmetadata:\n  name: test\n",
+	}
+	for name, data := range files {
+		g.Expect(os.WriteFile(filepath.Join(dir, name), []byte(data), 0o644)).To(Succeed())
+	}
 }
 
 func Test_Components(t *testing.T) {

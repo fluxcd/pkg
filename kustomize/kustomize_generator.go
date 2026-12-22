@@ -654,7 +654,7 @@ func resetOpenAPIWithBuiltins() {
 //   - load files from outside the kustomization dir path
 //     (but not outside root)
 //   - disable plugins except for the builtin ones
-func SecureBuild(root, dirPath string, allowRemoteBases bool) (res resmap.ResMap, err error) {
+func SecureBuild(root, dirPath string, allowRemoteBases bool, opts ...Option) (res resmap.ResMap, err error) {
 	var fs filesys.FileSystem
 
 	// Create secure FS for root with or without remote base support
@@ -669,13 +669,22 @@ func SecureBuild(root, dirPath string, allowRemoteBases bool) (res resmap.ResMap
 			return nil, err
 		}
 	}
-	return Build(fs, dirPath)
+	return Build(fs, dirPath, opts...)
 }
 
 // Build wraps krusty.MakeKustomizer with the following settings:
 // - load files from outside the kustomization.yaml root
 // - disable plugins except for the builtin ones
-func Build(fs filesys.FileSystem, dirPath string) (res resmap.ResMap, err error) {
+//
+// When a function is configured via WithPostBuildFunc, it is called with the
+// rendered resources as the last step of the build, before the build lock
+// is released.
+func Build(fs filesys.FileSystem, dirPath string, opts ...Option) (res resmap.ResMap, err error) {
+	var o options
+	for _, opt := range opts {
+		opt(&o)
+	}
+
 	// temporary workaround for concurrent map read and map write bug
 	// https://github.com/kubernetes-sigs/kustomize/issues/3659
 	kustomizeBuildMutex.Lock()
@@ -703,7 +712,18 @@ func Build(fs filesys.FileSystem, dirPath string) (res resmap.ResMap, err error)
 	defer openapi.ResetOpenAPI()
 
 	k := krusty.MakeKustomizer(buildOptions)
-	return k.Run(fs, dirPath)
+	res, err = k.Run(fs, dirPath)
+	if err != nil {
+		return nil, err
+	}
+
+	if o.postBuildFunc != nil {
+		if err = o.postBuildFunc(res); err != nil {
+			return nil, err
+		}
+	}
+
+	return res, nil
 }
 
 // CleanDirectory removes the kustomization.yaml file from the given directory.
