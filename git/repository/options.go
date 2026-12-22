@@ -52,6 +52,14 @@ type CloneConfig struct {
 	// not supported by all implementations
 	ShallowClone bool
 
+	// ShallowCloneCommit defines if a commit reference should be shallow
+	// cloned. This results in SwitchBranch not being usable.
+	// If the server does not support it, the client automatically falls
+	// back to a full clone.
+	// Has no effect if the clone is not for a commit, ShallowClone is false
+	// RecurseSubmodules is true or a Branch or Ref is set.
+	ShallowCloneCommit bool
+
 	// SparseCheckoutDirectories defines a list of directories to sparse-checkout
 	// when cloning the repository. If provided, only listed directories are checked out.
 	SparseCheckoutDirectories []string

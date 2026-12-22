@@ -79,6 +79,7 @@ type Client struct {
 	credentialsOverHTTP       bool
 	useDefaultKnownHosts      bool
 	singleBranch              bool
+	shallowCommitClone        bool
 	proxy                     transport.ProxyOptions
 	sparseCheckoutDirectories []string
 }
@@ -496,8 +497,10 @@ func (g *Client) Push(ctx context.Context, cfg repository.PushConfig) error {
 //
 // If more than one remote branch state is required, create the gogit
 // client using WithSingleBranch(false). This will fetch all remote
-// branches as part of the initial clone. Note that this is fully
-// compatible with shallow clones.
+// branches as part of the initial branch clone, even when it is shallow.
+// SwitchBranch returns an error after a successful shallow clone by commit
+// (see repository.CloneConfig.ShallowCloneCommit), which does not populate
+// branch refs.
 //
 // The following cases are handled:
 // - Branch does not exist results in one being created using HEAD
@@ -516,6 +519,9 @@ func (g *Client) Push(ctx context.Context, cfg repository.PushConfig) error {
 func (g *Client) SwitchBranch(ctx context.Context, branchName string) error {
 	if g.repository == nil {
 		return git.ErrNoGitRepository
+	}
+	if g.shallowCommitClone {
+		return fmt.Errorf("cannot switch to branch %q after a shallow commit clone: clone with ShallowCloneCommit disabled", branchName)
 	}
 
 	wt, err := g.repository.Worktree()
