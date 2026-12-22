@@ -76,7 +76,31 @@ func Test_MaskTokenFromError(t *testing.T) {
 			name:           "unescaped token",
 			token:          "8h0387hdyehbwwa45\\",
 			originalErrStr: `Cannot post to github with token metoo8h0387hdyehbwwa45\\\n`,
-			expectedErrStr: `Cannot post to github with token metoo*****n`,
+			expectedErrStr: `Cannot post to github with token metoo*****\\n`,
+		},
+		{
+			name:           "single character token",
+			token:          "1",
+			originalErrStr: "kustomize build failed with code 1",
+			expectedErrStr: "kustomize build failed with code *****",
+		},
+		{
+			name:           "single multi-byte character token",
+			token:          "踙",
+			originalErrStr: "abc踙def",
+			expectedErrStr: "abc*****def",
+		},
+		{
+			name:           "token prefix without the whole token",
+			token:          "abc",
+			originalErrStr: "an abacus",
+			expectedErrStr: "an abacus",
+		},
+		{
+			name:           "token followed by its last character",
+			token:          "abc",
+			originalErrStr: "token abccc",
+			expectedErrStr: "token *****cc",
 		},
 		{
 			name:           "invalid chars",
