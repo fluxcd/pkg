@@ -27,6 +27,7 @@ import (
 
 	"github.com/aws/aws-sdk-go-v2/aws"
 	signerv4 "github.com/aws/aws-sdk-go-v2/aws/signer/v4"
+	awshttp "github.com/aws/aws-sdk-go-v2/aws/transport/http"
 	"github.com/aws/aws-sdk-go-v2/config"
 	"github.com/aws/aws-sdk-go-v2/service/ecr"
 	ecrtypes "github.com/aws/aws-sdk-go-v2/service/ecr/types"
@@ -80,12 +81,11 @@ func (m *mockImplementation) LoadDefaultConfig(ctx context.Context, optFns ...fu
 	}
 	g.Expect(o.Region).To(Equal(m.argRegion))
 	g.Expect(o.BaseEndpoint).To(Equal(m.argSTSEndpoint))
-	g.Expect(o.HTTPClient).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client)).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport.(*http.Transport)).NotTo(BeNil())
-	g.Expect(o.HTTPClient.(*http.Client).Transport.(*http.Transport).Proxy).NotTo(BeNil())
-	proxyURL, err := o.HTTPClient.(*http.Client).Transport.(*http.Transport).Proxy(nil)
+	g.Expect(o.HTTPClient).To(BeAssignableToTypeOf(&awshttp.BuildableClient{}))
+	hc := o.HTTPClient.(*awshttp.BuildableClient)
+	g.Expect(hc.GetTimeout()).To(Equal(10 * time.Second))
+	g.Expect(hc.GetTransport().Proxy).NotTo(BeNil())
+	proxyURL, err := hc.GetTransport().Proxy(nil)
 	g.Expect(err).NotTo(HaveOccurred())
 	g.Expect(proxyURL).To(Equal(m.argProxyURL))
 	return aws.Config{Credentials: &mockCredentialsProvider{m.returnCreds}}, nil
