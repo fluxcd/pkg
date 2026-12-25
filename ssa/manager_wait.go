@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -101,14 +100,12 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 	}
 	eventsChan := m.poller.Poll(ctx, set, pollingOpts)
 
-	var mu sync.Mutex
 	lastStatus := make(map[object.ObjMetadata]*event.ResourceStatus)
 
 	done := statusCollector.ListenWithObserver(eventsChan, collector.ObserverFunc(
 		func(statusCollector *collector.ResourceStatusCollector, e event.Event) {
 			var rss []*event.ResourceStatus
 			counts := make(map[status.Status]int)
-			mu.Lock()
 			for _, rs := range statusCollector.ResourceStatuses {
 				if rs == nil {
 					continue
@@ -124,7 +121,6 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 				rss = append(rss, rs)
 				counts[effectiveStatus]++
 			}
-			mu.Unlock()
 
 			// If only Failed or Current statuses are present,
 			// we can consider this a terminal state. Detecting
@@ -153,20 +149,28 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 		}),
 	)
 
-	<-done
-
-	// If the context was cancelled externally, return early.
-	if !canceledInternally && errors.Is(ctx.Err(), context.Canceled) {
-		return ctx.Err()
+	// The collector sends errors before notifying the observer. Wait for
+	// the channel to close before reading the observer's final state.
+	for range done {
 	}
 
-	mu.Lock()
+	// If the context was cancelled externally, return early.
+	ctxErr := ctx.Err()
+	if !canceledInternally && errors.Is(ctxErr, context.Canceled) {
+		return ctxErr
+	}
+
+	// A request timeout can stop polling without an error event while
+	// the wait context is still active.
+	timedOut := errors.Is(ctxErr, context.DeadlineExceeded)
+	interrupted := !canceledInternally && ctxErr == nil && statusCollector.Error == nil
+
 	var errs []string
 	for id, rs := range statusCollector.ResourceStatuses {
 		switch {
 		case rs == nil || lastStatus[id] == nil:
-			// Skip Jobs with TTL that are deleted after completion
-			if opts.JobsWithTTL.Contains(id) {
+			// An interrupted poll gives no evidence that a TTL Job was deleted.
+			if !interrupted && opts.JobsWithTTL.Contains(id) {
 				continue
 			}
 			errs = append(errs, fmt.Sprintf("can't determine status for %s", utils.FmtObjMetadata(id)))
@@ -174,8 +178,7 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 			// Job with TTL was deleted after completion, treat as successful completion
 			continue
 		case lastStatus[id].Status == status.FailedStatus,
-			errors.Is(ctx.Err(), context.DeadlineExceeded) &&
-				lastStatus[id].Status != status.CurrentStatus:
+			(timedOut || interrupted) && lastStatus[id].Status != status.CurrentStatus:
 			var builder strings.Builder
 			fmt.Fprintf(&builder, "%s status: '%s'",
 				utils.FmtObjMetadata(rs.Identifier), lastStatus[id].Status)
@@ -186,12 +189,12 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 		}
 	}
 
-	mu.Unlock()
-
 	if len(errs) > 0 {
 		msg := "failed early due to stalled resources"
-		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+		if timedOut {
 			msg = "timeout waiting for"
+		} else if interrupted {
+			msg = "polling stopped while waiting for"
 		}
 		return fmt.Errorf("%s: [%s]", msg, strings.Join(errs, ", "))
 	}

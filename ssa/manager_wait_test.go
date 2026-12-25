@@ -20,7 +20,10 @@ package ssa
 import (
 	"context"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -30,6 +33,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/client-go/rest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/fluxcd/cli-utils/pkg/kstatus/polling"
@@ -334,6 +338,65 @@ func TestWaitForSet_terminalState(t *testing.T) {
 	})
 }
 
+func TestWaitForSet_PollRequestTimeout(t *testing.T) {
+	job := object.ObjMetadata{
+		Name:      "test",
+		Namespace: "default",
+		GroupKind: schema.GroupKind{Group: "batch", Kind: "Job"},
+	}
+	for _, tt := range []struct {
+		name        string
+		firstStatus status.Status
+		jobsWithTTL object.ObjMetadataSet
+		want        string
+	}{
+		{"in progress", status.InProgressStatus, nil, "Job/default/test status: 'InProgress'"},
+		{"unknown", status.UnknownStatus, nil, "Job/default/test status: 'Unknown'"},
+		{"not found", status.NotFoundStatus, nil, "Job/default/test status: 'NotFound'"},
+		{"no events", "", nil, "can't determine status for Job/default/test"},
+		{"no events for Job with TTL", "", object.ObjMetadataSet{job}, "can't determine status for Job/default/test"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+			var served atomic.Bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				// Let the HTTP client time out on the first or second LIST.
+				if tt.firstStatus == "" || served.Swap(true) {
+					<-r.Context().Done()
+					return
+				}
+				w.Header().Set("Content-Type", "application/json")
+				if _, err := fmt.Fprint(w, `{"apiVersion":"batch/v1","kind":"JobList","items":[
+					{"apiVersion":"batch/v1","kind":"Job","metadata":{"name":"test","namespace":"default"}}
+				]}`); err != nil {
+					t.Errorf("writing JobList: %v", err)
+				}
+			}))
+			defer srv.Close()
+
+			c, err := client.New(&rest.Config{
+				Host:    srv.URL,
+				Timeout: 200 * time.Millisecond,
+			}, client.Options{Mapper: restMapper})
+			g.Expect(err).NotTo(HaveOccurred())
+			p := polling.NewStatusPoller(c, restMapper, polling.Options{
+				CustomStatusReaders: []engine.StatusReader{
+					kstatusreaders.NewGenericStatusReader(restMapper, func(*unstructured.Unstructured) (*status.Result, error) {
+						return &status.Result{Status: tt.firstStatus}, nil
+					}),
+				},
+			})
+			m := NewResourceManager(c, p, Owner{})
+			err = m.WaitForSetWithContext(t.Context(), object.ObjMetadataSet{job}, WaitOptions{
+				Interval:    50 * time.Millisecond,
+				Timeout:     2 * time.Second,
+				JobsWithTTL: tt.jobsWithTTL,
+			})
+			g.Expect(err).To(MatchError("polling stopped while waiting for: [" + tt.want + "]"))
+		})
+	}
+}
+
 func TestWaitForSet_RateLimiterError(t *testing.T) {
 	g := NewWithT(t)
 
@@ -388,7 +451,7 @@ func TestWaitForSet_RateLimiterError(t *testing.T) {
 		FailFast: false,
 	})
 
-	g.Expect(err).To(HaveOccurred())
+	g.Expect(err).To(MatchError("rate: Wait(n=1) would exceed context deadline"))
 	errMsg := err.Error()
 	t.Logf("error message: %s", errMsg)
 
