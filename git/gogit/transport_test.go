@@ -19,6 +19,7 @@ package gogit
 import (
 	"errors"
 	"net"
+	nethttp "net/http"
 	"os"
 	"path/filepath"
 	"testing"
@@ -372,4 +373,53 @@ func Test_caBundle(t *testing.T) {
 
 	g.Expect(caBundle(&git.AuthOptions{CAFile: []byte("foo")})).To(BeEquivalentTo("foo"))
 	g.Expect(caBundle(nil)).To(BeNil())
+}
+
+func Test_submoduleAuth(t *testing.T) {
+	tests := []struct {
+		name         string
+		repoURL      string
+		submoduleURL string
+		want         bool
+	}{
+		{"same origin", "https://example.com/org/repo", "https://example.com/other/repo", true},
+		{"explicit default port", "https://example.com/org/repo", "https://example.com:443/org/repo", true},
+		{"host in another case", "https://Example.com/org/repo", "https://example.com/org/repo", true},
+		{"other host", "https://example.com/org/repo", "https://example.org/org/repo", false},
+		{"subdomain", "https://example.com/org/repo", "https://git.example.com/org/repo", false},
+		{"other port", "https://example.com/org/repo", "https://example.com:8443/org/repo", false},
+		{"other scheme", "https://example.com/org/repo", "http://example.com/org/repo", false},
+		{"other scheme on the same port", "https://example.com/org/repo", "http://example.com:443/org/repo", false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			for _, auth := range []http.AuthMethod{
+				&http.BasicAuth{Username: "user", Password: "password"},
+				&http.TokenAuth{Token: "token"},
+			} {
+				got, err := submoduleAuth(tt.repoURL, auth)
+				g.Expect(err).ToNot(HaveOccurred())
+
+				req, err := nethttp.NewRequest(nethttp.MethodGet, tt.submoduleURL, nil)
+				g.Expect(err).ToNot(HaveOccurred())
+				got.(http.AuthMethod).SetAuth(req)
+				g.Expect(req.Header.Get("Authorization") != "").To(Equal(tt.want))
+			}
+		})
+	}
+
+	t.Run("other auth methods are not changed", func(t *testing.T) {
+		g := NewWithT(t)
+
+		sshAuth := &CustomPublicKeys{}
+		got, err := submoduleAuth("ssh://git@example.com/org/repo", sshAuth)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(got).To(BeIdenticalTo(sshAuth))
+
+		got, err = submoduleAuth("https://example.com/org/repo", nil)
+		g.Expect(err).ToNot(HaveOccurred())
+		g.Expect(got).To(BeNil())
+	})
 }

@@ -31,6 +31,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -745,6 +746,88 @@ func Test_cloneSubmodule(t *testing.T) {
 		return nil
 	})
 	g.Expect(c).To(Equal(len(expectedPaths)))
+}
+
+func Test_cloneSubmodule_credentials(t *testing.T) {
+	g := NewWithT(t)
+
+	const submodulePath = "submodule.git"
+
+	// The other server is on a different origin than the repository, and
+	// records the credentials it receives.
+	var requests, credentials atomic.Int32
+	otherServer, err := gittestserver.NewTempGitServer()
+	g.Expect(err).ToNot(HaveOccurred())
+	defer os.RemoveAll(otherServer.Root())
+	otherServer.AddHTTPMiddlewares(func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			requests.Add(1)
+			if r.Header.Get("Authorization") != "" {
+				credentials.Add(1)
+			}
+			next.ServeHTTP(w, r)
+		})
+	})
+	g.Expect(otherServer.StartHTTP()).To(Succeed())
+	defer otherServer.StopHTTP()
+	g.Expect(otherServer.InitRepo("../testdata/git/repo", git.DefaultBranch, submodulePath)).To(Succeed())
+
+	server, err := gittestserver.NewTempGitServer()
+	g.Expect(err).ToNot(HaveOccurred())
+	defer os.RemoveAll(server.Root())
+	server.Auth("test-user", "test-password")
+	g.Expect(server.StartHTTP()).To(Succeed())
+	defer server.StopHTTP()
+	g.Expect(server.InitRepo("../testdata/git/repo", git.DefaultBranch, submodulePath)).To(Succeed())
+	g.Expect(server.InitRepo("../testdata/git/repo2", git.DefaultBranch, "repo.git")).To(Succeed())
+
+	tmp := t.TempDir()
+	runGit := func(args ...string) string {
+		cmd := exec.Command("git", append([]string{"-c", "user.name=test", "-c", "user.email=test@example.com"}, args...)...)
+		cmd.Dir = tmp
+		out, err := cmd.CombinedOutput()
+		g.Expect(err).ToNot(HaveOccurred(), string(out))
+		return strings.TrimSpace(string(out))
+	}
+	runGit("clone", server.HTTPAddressWithCredentials()+"/repo.git", ".")
+	runGit("submodule", "add", "../"+submodulePath, "same-origin")
+	runGit("submodule", "add", otherServer.HTTPAddress()+"/"+submodulePath, "other-origin")
+	runGit("commit", "-m", "Add submodules")
+	runGit("tag", "v1.0.0")
+	runGit("push", "origin", "HEAD", "v1.0.0")
+	commit := runGit("rev-parse", "HEAD")
+
+	for name, strategy := range map[string]repository.CheckoutStrategy{
+		"branch": {Branch: git.DefaultBranch},
+		"tag":    {Tag: "v1.0.0"},
+		"semver": {SemVer: ">=1.0.0"},
+		"commit": {Commit: commit},
+	} {
+		t.Run(name, func(t *testing.T) {
+			g := NewWithT(t)
+			requests.Store(0)
+			credentials.Store(0)
+
+			dir := t.TempDir()
+			ggc, err := NewClient(dir, &git.AuthOptions{
+				Transport: git.HTTP,
+				Username:  "test-user",
+				Password:  "test-password",
+			}, WithDiskStorage(), WithInsecureCredentialsOverHTTP())
+			g.Expect(err).ToNot(HaveOccurred())
+
+			_, err = ggc.Clone(context.TODO(), server.HTTPAddress()+"/repo.git", repository.CloneConfig{
+				CheckoutStrategy:  strategy,
+				RecurseSubmodules: true,
+			})
+			g.Expect(err).ToNot(HaveOccurred())
+
+			g.Expect(filepath.Join(dir, "same-origin", "foo.txt")).To(BeARegularFile())
+			g.Expect(filepath.Join(dir, "other-origin", "foo.txt")).To(BeARegularFile())
+			g.Expect(requests.Load()).ToNot(BeZero())
+			g.Expect(credentials.Load()).To(BeZero(), "credentials were sent to another origin")
+		})
+	}
 }
 
 func Test_sparseCheckout(t *testing.T) {
