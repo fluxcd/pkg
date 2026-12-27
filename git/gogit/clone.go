@@ -88,7 +88,7 @@ func (g *Client) cloneBranch(ctx context.Context, url, branch string, opts repos
 		ProxyOptions:      g.proxy,
 	}
 
-	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	repo, err := g.cloneRepository(ctx, cloneOpts)
 	if err != nil {
 		if err == transport.ErrRepositoryNotFound || isRemoteBranchNotFoundErr(err, ref.String()) {
 			return nil, git.ErrRepositoryNotFound{
@@ -189,7 +189,7 @@ func (g *Client) cloneTag(ctx context.Context, url, tag string, opts repository.
 		ProxyOptions: g.proxy,
 	}
 
-	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	repo, err := g.cloneRepository(ctx, cloneOpts)
 	if err != nil {
 		if err == transport.ErrEmptyRemoteRepository || err == transport.ErrRepositoryNotFound || isRemoteBranchNotFoundErr(err, ref.String()) {
 			return nil, git.ErrRepositoryNotFound{
@@ -269,7 +269,7 @@ func (g *Client) cloneCommit(ctx context.Context, url, commit string, opts repos
 		cloneOpts.ReferenceName = plumbing.NewBranchReferenceName(opts.Branch)
 	}
 
-	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	repo, err := g.cloneRepository(ctx, cloneOpts)
 	if err != nil {
 		if err == transport.ErrEmptyRemoteRepository || err == transport.ErrRepositoryNotFound ||
 			isRemoteBranchNotFoundErr(err, cloneOpts.ReferenceName.String()) {
@@ -336,7 +336,7 @@ func (g *Client) cloneSemVer(ctx context.Context, url, semverTag string, opts re
 		ProxyOptions:      g.proxy,
 	}
 
-	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, cloneOpts)
+	repo, err := g.cloneRepository(ctx, cloneOpts)
 	if err != nil {
 		if err == transport.ErrEmptyRemoteRepository || err == transport.ErrRepositoryNotFound {
 			return nil, git.ErrRepositoryNotFound{
@@ -489,6 +489,44 @@ func (g *Client) cloneRefName(ctx context.Context, url string, refName string, c
 	}
 
 	return g.cloneCommit(ctx, url, hash.String(), cloneOpts)
+}
+
+// cloneRepository clones the repository and updates its submodules if the
+// options ask for it. extgogit.CloneContext would do both, but it sends the
+// credentials of the repository to every submodule, and the submodule URLs come
+// from the repository's content.
+func (g *Client) cloneRepository(ctx context.Context, opts *extgogit.CloneOptions) (*extgogit.Repository, error) {
+	recurse := opts.RecurseSubmodules
+	opts.RecurseSubmodules = extgogit.NoRecurseSubmodules
+
+	repo, err := extgogit.CloneContext(ctx, g.storer, g.worktreeFS, opts)
+	if err != nil {
+		return nil, err
+	}
+	if recurse == extgogit.NoRecurseSubmodules || opts.NoCheckout {
+		return repo, nil
+	}
+
+	w, err := repo.Worktree()
+	if err != nil {
+		return nil, err
+	}
+	submodules, err := w.Submodules()
+	if err != nil {
+		return nil, err
+	}
+	auth, err := submoduleAuth(opts.URL, opts.Auth)
+	if err != nil {
+		return nil, err
+	}
+	if err := submodules.UpdateContext(ctx, &extgogit.SubmoduleUpdateOptions{
+		Init:              true,
+		RecurseSubmodules: recurse,
+		Auth:              auth,
+	}); err != nil {
+		return nil, err
+	}
+	return repo, nil
 }
 
 func recurseSubmodules(recurse bool) extgogit.SubmoduleRescursivity {

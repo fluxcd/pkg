@@ -18,6 +18,9 @@ package gogit
 
 import (
 	"fmt"
+	nethttp "net/http"
+	"net/url"
+	"strings"
 
 	"github.com/go-git/go-git/v5/plumbing/transport"
 	"github.com/go-git/go-git/v5/plumbing/transport/http"
@@ -90,6 +93,50 @@ func transportAuth(opts *git.AuthOptions, fallbackToDefaultKnownHosts bool) (tra
 	default:
 		return nil, fmt.Errorf("unknown transport '%s'", opts.Transport)
 	}
+}
+
+// submoduleAuth returns the transport.AuthMethod for the submodules of the
+// repository at repoURL. HTTP credentials are limited to the origin of the
+// repository, other methods are returned as they are.
+func submoduleAuth(repoURL string, auth transport.AuthMethod) (transport.AuthMethod, error) {
+	httpAuth, ok := auth.(http.AuthMethod)
+	if !ok {
+		return auth, nil
+	}
+	origin, err := url.Parse(repoURL)
+	if err != nil {
+		return nil, fmt.Errorf("unable to parse the repository URL: %w", err)
+	}
+	return &originAuth{AuthMethod: httpAuth, origin: origin}, nil
+}
+
+// originAuth is an http.AuthMethod that sends the credentials only to the
+// origin they belong to. Requests to any other origin are not authenticated.
+type originAuth struct {
+	http.AuthMethod
+	origin *url.URL
+}
+
+func (a *originAuth) SetAuth(r *nethttp.Request) {
+	if sameOrigin(r.URL, a.origin) {
+		a.AuthMethod.SetAuth(r)
+	}
+}
+
+// sameOrigin returns true if both URLs have the same scheme, host and port.
+func sameOrigin(a, b *url.URL) bool {
+	port := func(u *url.URL) string {
+		if p := u.Port(); p != "" {
+			return p
+		}
+		if strings.EqualFold(u.Scheme, "https") {
+			return "443"
+		}
+		return "80"
+	}
+	return strings.EqualFold(a.Scheme, b.Scheme) &&
+		strings.EqualFold(a.Hostname(), b.Hostname()) &&
+		port(a) == port(b)
 }
 
 // clientCert returns the client certificate from the given git.AuthOptions.
