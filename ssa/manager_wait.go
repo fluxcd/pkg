@@ -99,12 +99,11 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 	pollingOpts := polling.PollOptions{
 		PollInterval: opts.Interval,
 	}
-	eventsChan := m.poller.Poll(ctx, set, pollingOpts)
 
 	var mu sync.Mutex
 	lastStatus := make(map[object.ObjMetadata]*event.ResourceStatus)
 
-	done := statusCollector.ListenWithObserver(eventsChan, collector.ObserverFunc(
+	observer := collector.ObserverFunc(
 		func(statusCollector *collector.ResourceStatusCollector, e event.Event) {
 			var rss []*event.ResourceStatus
 			counts := make(map[status.Status]int)
@@ -150,10 +149,15 @@ func (m *ResourceManager) WaitForSetWithContext(ctx context.Context, set object.
 				cancel()
 				return
 			}
-		}),
+		},
 	)
 
-	<-done
+	// The poller takes a request that timed out on the client side for the
+	// end of ctx and stops without an error. Poll again until ctx is done.
+	_ = wait.PollUntilContextCancel(ctx, opts.Interval, true, func(ctx context.Context) (bool, error) {
+		<-statusCollector.ListenWithObserver(m.poller.Poll(ctx, set, pollingOpts), observer)
+		return statusCollector.Error != nil, nil
+	})
 
 	// If the context was cancelled externally, return early.
 	if !canceledInternally && errors.Is(ctx.Err(), context.Canceled) {

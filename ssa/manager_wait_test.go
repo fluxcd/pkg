@@ -19,6 +19,7 @@ package ssa
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"testing"
@@ -27,6 +28,7 @@ import (
 	. "github.com/onsi/gomega"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
@@ -527,6 +529,115 @@ func TestWaitForSet_ErrorOnReaderError(t *testing.T) {
 
 	g.Expect(err).To(HaveOccurred())
 	g.Expect(err.Error()).To(Equal("timeout waiting for: [ConfigMap/default/test status: 'Unknown': error reading status]"))
+}
+
+func TestWaitForSet_ClientTimeout(t *testing.T) {
+	for _, tt := range []struct {
+		name    string
+		status  status.Status
+		wantErr string
+	}{
+		{
+			name:    "object still in progress",
+			status:  status.InProgressStatus,
+			wantErr: "timeout waiting for: [ConfigMap/default/%s status: 'InProgress']",
+		},
+		{
+			name:   "object becomes current",
+			status: status.CurrentStatus,
+		},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			g := NewWithT(t)
+
+			name := generateName("client-timeout")
+			err := manager.client.Create(context.Background(), &unstructured.Unstructured{
+				Object: map[string]any{
+					"apiVersion": "v1",
+					"kind":       "ConfigMap",
+					"metadata": map[string]any{
+						"name":      name,
+						"namespace": "default",
+					},
+				},
+			})
+			g.Expect(err).NotTo(HaveOccurred())
+
+			// The second poll fails the way an HTTP client timeout does,
+			// with an error that matches context.DeadlineExceeded.
+			polls := 0
+			manager.poller = polling.NewStatusPoller(manager.client, restMapper, polling.Options{
+				CustomStatusReaders: []engine.StatusReader{
+					kstatusreaders.NewGenericStatusReader(restMapper,
+						func(*unstructured.Unstructured) (*status.Result, error) {
+							polls++
+							switch polls {
+							case 1:
+								return &status.Result{Status: status.InProgressStatus}, nil
+							case 2:
+								return nil, fmt.Errorf("client timeout: %w", context.DeadlineExceeded)
+							default:
+								return &status.Result{Status: tt.status}, nil
+							}
+						},
+					),
+				},
+			})
+
+			// Restore the original poller otherwise all other tests will fail
+			defer func() {
+				manager.poller = poller
+			}()
+
+			err = manager.WaitForSet([]object.ObjMetadata{{
+				Name:      name,
+				Namespace: "default",
+				GroupKind: schema.GroupKind{Group: "", Kind: "ConfigMap"},
+			}}, WaitOptions{
+				Interval: 40 * time.Millisecond,
+				Timeout:  time.Second,
+			})
+
+			if tt.wantErr == "" {
+				g.Expect(err).NotTo(HaveOccurred())
+				g.Expect(polls).To(Equal(3))
+				return
+			}
+			g.Expect(err).To(MatchError(fmt.Sprintf(tt.wantErr, name)))
+		})
+	}
+}
+
+func TestWaitForSet_PollError(t *testing.T) {
+	g := NewWithT(t)
+
+	// A poll that reports an error ends the wait and is not started again.
+	polls := 0
+	manager.poller = polling.NewStatusPoller(manager.client, restMapper, polling.Options{
+		ClusterReaderFactory: engine.ClusterReaderFactoryFunc(
+			func(client.Reader, apimeta.RESTMapper, object.ObjMetadataSet) (engine.ClusterReader, error) {
+				polls++
+				return nil, errors.New("no cluster reader")
+			},
+		),
+	})
+
+	// Restore the original poller otherwise all other tests will fail
+	defer func() {
+		manager.poller = poller
+	}()
+
+	err := manager.WaitForSet([]object.ObjMetadata{{
+		Name:      "test",
+		Namespace: "default",
+		GroupKind: schema.GroupKind{Group: "", Kind: "ConfigMap"},
+	}}, WaitOptions{
+		Interval: 40 * time.Millisecond,
+		Timeout:  time.Second,
+	})
+
+	g.Expect(err).To(HaveOccurred())
+	g.Expect(polls).To(Equal(1))
 }
 
 func TestWaitWithContext_Cancellation(t *testing.T) {
