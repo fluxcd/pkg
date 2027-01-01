@@ -108,6 +108,24 @@ func TestClient_Options(t *testing.T) {
 			wantErr: errors.New("only one of app ID or client ID must be provided to use github app authentication"),
 		},
 		{
+			name: "Create new client with invalid app ID",
+			opts: []OptFunc{WithAppData(map[string][]byte{
+				KeyAppID:             []byte("not-a-number"),
+				KeyAppInstallationID: []byte(installationID),
+				KeyAppPrivateKey:     kp.PrivateKey,
+			})},
+			wantErr: errors.New(`invalid app ID "not-a-number": strconv.ParseInt: parsing "not-a-number": invalid syntax`),
+		},
+		{
+			name: "Create new client with invalid installation ID",
+			opts: []OptFunc{WithAppData(map[string][]byte{
+				KeyAppID:             []byte(appID),
+				KeyAppInstallationID: []byte("not-a-number"),
+				KeyAppPrivateKey:     kp.PrivateKey,
+			})},
+			wantErr: errors.New(`invalid app installation ID "not-a-number": strconv.ParseInt: parsing "not-a-number": invalid syntax`),
+		},
+		{
 			name: "Create new client with installation owner",
 			opts: []OptFunc{WithAppData(map[string][]byte{
 				KeyAppID:                []byte(appID),
