@@ -62,6 +62,7 @@ type Client struct {
 	involvedObject    cache.InvolvedObject
 	tlsConfig         *tls.Config
 	reflectSlug       bool
+	err error
 }
 
 // OptFunc enables specifying options for the provider.
@@ -72,6 +73,10 @@ func New(opts ...OptFunc) (*Client, error) {
 	p := &Client{}
 	for _, opt := range opts {
 		opt(p)
+	}
+
+	if p.err != nil {
+		return nil, p.err
 	}
 
 	transport := http.DefaultTransport.(*http.Transport).Clone()
@@ -133,7 +138,11 @@ func WithTLSConfig(tlsConfig *tls.Config) OptFunc {
 func WithAppData(appData map[string][]byte) OptFunc {
 	return func(p *Client) {
 		if val, ok := appData[KeyAppID]; ok {
-			p.appID, _ = strconv.ParseInt(string(val), 10, 64)
+			var err error
+			p.appID, err = strconv.ParseInt(string(val), 10, 64)
+			if err != nil && p.err == nil {
+				p.err = fmt.Errorf("invalid app ID %q: %w", string(val), err)
+			}
 		}
 		if val, ok := appData[KeyAppClientID]; ok {
 			p.clientID = string(val)
@@ -142,7 +151,11 @@ func WithAppData(appData map[string][]byte) OptFunc {
 			p.installationOwner = string(val)
 		}
 		if val, ok := appData[KeyAppInstallationID]; ok {
-			p.installationID, _ = strconv.ParseInt(string(val), 10, 64)
+			var err error
+			p.installationID, err = strconv.ParseInt(string(val), 10, 64)
+			if err != nil && p.err == nil {
+				p.err = fmt.Errorf("invalid app installation ID %q: %w", string(val), err)
+			}
 		}
 		if val, ok := appData[KeyAppPrivateKey]; ok {
 			p.privateKey = val
